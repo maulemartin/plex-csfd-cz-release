@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh verified Plex CSFD ratings every Sunday
+
+[Timer]
+OnCalendar=Sun *-*-* 22:00:00 Europe/Prague
+Persistent=yes
+AccuracySec=30s
+Unit=plex-csfd-cz@weekly.service
+
+[Install]
+WantedBy=timers.target

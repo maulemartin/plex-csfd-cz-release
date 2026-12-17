@@ -1,0 +1,7 @@
+SELECT DISTINCT ?csfd ?imdb ?tmdbTv ?tvdb WHERE {
+  { ?item wdt:P4983 ?seriesId } UNION { ?item wdt:P4835 ?seriesId }
+  ?item wdt:P2529 ?csfd .
+  OPTIONAL { ?item wdt:P345 ?imdb }
+  OPTIONAL { ?item wdt:P4983 ?tmdbTv }
+  OPTIONAL { ?item wdt:P4835 ?tvdb }
+}

@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+app_dir=/usr/local/lib/plex-csfd-cz
+state_dir=/var/lib/plex-csfd-cz
+export PLEX_CSFD_HOME="$app_dir" PLEX_CSFD_STATE="$state_dir"
+export PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+mode=${1:-}
+flag=${2:-}
+if [ "$#" -gt 2 ] || { [ -n "$flag" ] && [ "$flag" != "--apply" ]; }; then
+    echo 'Usage: run-automation watch|evening|weekly [--apply]' >&2
+    exit 2
+fi
+python=/usr/bin/python3
+if [ -x "$app_dir/translation/venv/bin/python" ]; then
+    python="$app_dir/translation/venv/bin/python"
+    export PLEX_CSFD_TRANSLATOR_MODEL_DIR="$app_dir/translation/model-en-cs"
+elif [ -x "$app_dir/venv/bin/python" ]; then
+    python="$app_dir/venv/bin/python"
+fi
+
+case "$mode" in
+    watch) set -- -n -E 0; deadline=8m ;;
+    evening) set -- -w 600; deadline=25m ;;
+    weekly) set -- -w 900; deadline=45m ;;
+    *) echo 'Usage: run-automation watch|evening|weekly [--apply]' >&2; exit 2 ;;
+esac
+if [ -n "$flag" ]; then
+    exec /usr/bin/flock "$@" --close "$state_dir/run.lock" /usr/bin/timeout --kill-after=20s "$deadline" \
+        "$python" "$app_dir/plex_run_all.py" --mode "$mode" "$flag"
+fi
+exec /usr/bin/flock "$@" --close "$state_dir/run.lock" /usr/bin/timeout --kill-after=20s "$deadline" \
+    "$python" "$app_dir/plex_run_all.py" --mode "$mode"

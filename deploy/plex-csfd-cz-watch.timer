@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for new films in Plex every ten minutes
+
+[Timer]
+OnCalendar=*-*-* *:05/10:00 Europe/Prague
+OnBootSec=2min
+AccuracySec=30s
+Unit=plex-csfd-cz@watch.service
+
+[Install]
+WantedBy=timers.target

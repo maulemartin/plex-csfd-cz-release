@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry pending Plex Czech metadata each evening
+
+[Timer]
+OnCalendar=*-*-* 21:00:00 Europe/Prague
+Persistent=yes
+AccuracySec=30s
+Unit=plex-csfd-cz@evening.service
+
+[Install]
+WantedBy=timers.target

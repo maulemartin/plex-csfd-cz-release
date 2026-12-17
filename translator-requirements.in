@@ -1,0 +1,10 @@
+ctranslate2==4.9.3
+sacremoses==0.2.0
+subword-nmt==0.3.8
+numpy==2.2.6
+PyYAML==6.0.3
+regex==2025.11.3
+click==8.3.1
+joblib==1.5.3
+tqdm==4.67.1
+mock==5.2.0
