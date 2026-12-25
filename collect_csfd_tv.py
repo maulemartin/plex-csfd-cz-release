@@ -10,6 +10,7 @@ import sys
 from subprocess import TimeoutExpired
 import xml.etree.ElementTree as ET
 
+from csfd_episode_plot import read_episode_plot
 from csfd_tv import (
     PublicFetcher, episode_index_url, episode_number, load_tv_index, match_tv_show,
     parse_episode_index, parse_profile, plex_ids, show_url, title_names, verify_episode, verify_show,
@@ -55,9 +56,9 @@ def rejected(row, reason):
     return {**stripped(row), 'outcome': 'přeskočeno', 'reason': str(reason)}
 
 
-def verified_chart_show(show, chart, fetch):
+def verified_chart_show(show, chart, fetch, *, include_synopsis=False):
     csfd = str(chart['csfd'])
-    detail = parse_profile(fetch(show_url(csfd)), csfd)
+    detail = parse_profile(fetch(show_url(csfd)), csfd, include_synopsis=include_synopsis)
     credits = show['credits']
     directors = {normalized(x) for x in credits['directors']} & {normalized(x) for x in detail['directors']}
     cast = {normalized(x) for x in credits['cast']} & {normalized(x) for x in detail['cast']}
@@ -67,33 +68,46 @@ def verified_chart_show(show, chart, fetch):
     if len(imdb) > 1:
         raise ValueError('Plex uvádí nejednoznačné IMDb seriálu.')
     mapping = {'csfd': csfd, 'imdb': next(iter(imdb), None)}
-    return verify_show(stripped(show), mapping, detail, credits)
+    verified = verify_show(stripped(show), mapping, detail, credits)
+    if include_synopsis:
+        verified['synopsis'] = detail['synopsis']
+    return verified
 
 
-def collect(shows, episodes, index, *, fetch, detail_budget, charts=None, charts_only=False):
+def collect(shows, episodes, index, *, fetch, detail_budget, charts=None, charts_only=False,
+            synopses=None, synopsis_budget=0):
+    # The optional mapping contains candidate Plex keys and receives only verified descriptions.
+    synopsis_rows = []
     retries = []
     charts = charts or {}
     for key, show in shows.items():
         if charts_only and key not in charts:
             continue
+        show_synopsis = synopses is not None and key in synopses
+        episode_synopsis = synopses is not None and any(row['key'] in synopses for row in episodes[key])
+        needs_synopsis = show_synopsis or episode_synopsis
         try:
             try:
                 mapping = match_tv_show(show, index)
             except ValueError:
                 if key not in charts:
                     raise
-                verified_show = verified_chart_show(show, charts[key], fetch)
+                verified_show = verified_chart_show(show, charts[key], fetch, include_synopsis=needs_synopsis)
+                show_plot = verified_show.pop('synopsis', None)
             else:
                 if charts_only:
                     raise ValueError('Kandidát ze žebříčku má už existující veřejné propojení.')
                 show_html = fetch(show_url(mapping['csfd']))
-                show_detail = parse_profile(show_html, mapping['csfd'])
+                show_detail = parse_profile(show_html, mapping['csfd'], include_synopsis=needs_synopsis)
                 verified_show = verify_show(stripped(show), mapping, show_detail, show['credits'])
+                show_plot = show_detail.get('synopsis')
         except (ValueError, TimeoutExpired) as error:
             yield rejected(show, error)
             for episode in episodes[key]:
                 yield rejected(episode, 'Neověřila se identita rodičovského seriálu na ČSFD.')
             continue
+        if show_synopsis and show_plot:
+            synopses[key] = show_plot
         yield verified_show
         if not episodes[key]:
             continue
@@ -113,16 +127,32 @@ def collect(shows, episodes, index, *, fetch, detail_budget, charts=None, charts
             if entry is None or min(pair) < 1:
                 yield rejected(episode, 'ČSFD nemá jednoznačný díl pro danou řadu a číslo.')
                 continue
+            if episode_synopsis and episode['key'] in synopses:
+                synopsis_rows.append((episode, entry, verified_show))
             try:
                 yield verify_episode(episode, entry)
             except ValueError as error:
                 retries.append((episode, entry, error))
+    # Give episode synopses a separate small budget. Reuse these public responses for score retries.
+    fetched = {}
+    for episode, entry, show in synopsis_rows[:synopsis_budget]:
+        try:
+            html = fetch(entry['url'])
+            fetched[entry['url']] = html
+            plot = read_episode_plot(html, episode, entry, show)
+        except (ValueError, TimeoutExpired):
+            continue
+        if plot:
+            synopses[episode['key']] = plot['source_text']
     for position, (episode, entry, baseline) in enumerate(retries):
         if position >= detail_budget:
             yield rejected(episode, baseline)
             continue
         try:
-            detail = parse_profile(fetch(entry['url']), entry['parent_csfd'], entry['csfd'])
+            html = fetched.get(entry['url'])
+            if html is None:
+                html = fetch(entry['url'])
+            detail = parse_profile(html, entry['parent_csfd'], entry['csfd'])
             yield verify_episode(episode, entry, detail)
         except (ValueError, TimeoutExpired) as error:
             yield rejected(episode, error)

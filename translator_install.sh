@@ -7,7 +7,8 @@ usage() {
 }
 
 [[ $# -ge 1 && $# -le 3 && $1 == /* && $1 != / ]] || usage
-source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+source_file=$(readlink -f -- "$0")
+source_dir=$(dirname -- "$source_file")
 target=${1%/}
 local_archive=${2:-}
 wheel_dir=${3:-}

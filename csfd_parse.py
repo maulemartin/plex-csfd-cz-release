@@ -115,13 +115,15 @@ def _count(value):
     return int(value) if re.fullmatch(r"[1-9][0-9]*", value) else None
 
 
-def _community_rating(profile, movie):
+def _community_rating(profile, movie, *, allow_unrated=False):
     scores = set()
     for node in profile.descendants(css_class="film-rating-average"):
         match = re.fullmatch(r"([0-9]{1,3})\s*%", node.text())
         if not match or int(match.group(1)) > 100:
             raise ValueError("Invalid displayed ČSFD percentage")
         scores.add(int(match.group(1)))
+    if allow_unrated and not scores and movie.get("aggregateRating") is None:
+        return None, None
     if len(scores) != 1:
         raise ValueError("Missing or inconsistent displayed ČSFD percentage")
     score = scores.pop()
@@ -204,7 +206,7 @@ def _imdb_ids(profile, movie):
     return sorted(set(_unique(_url_id(url, {"imdb.com", "www.imdb.com"}, _IMDB_PATH) for url in urls)))
 
 
-def parse_detail(html: str | bytes, expected_id: int | str) -> dict:
+def parse_detail(html: str | bytes, expected_id: int | str, *, include_synopsis=False) -> dict:
     """Return verified profile data. The first entry in ``titles`` is the local heading."""
     identifier = str(expected_id)
     if not re.fullmatch(r"[1-9][0-9]*", identifier):
@@ -236,8 +238,8 @@ def parse_detail(html: str | bytes, expected_id: int | str) -> dict:
         raise ValueError("Missing or inconsistent ČSFD film year")
 
     aliases = [item.text(skip=("more-name-link", "less-name-link")) for names in header.descendants(css_class="film-names") for item in names.descendants("li")]
-    score, votes = _community_rating(profile, movie)
-    return {
+    score, votes = _community_rating(profile, movie, allow_unrated=include_synopsis)
+    detail = {
         "id": int(identifier),
         "titles": _unique([title, *aliases]),
         "year": years.pop(),
@@ -248,6 +250,11 @@ def parse_detail(html: str | bytes, expected_id: int | str) -> dict:
         "imdb_ids": _imdb_ids(profile, movie),
         "type": "Movie",
     }
+    if include_synopsis:
+        from csfd_plot_local import profile_plot
+        plot = profile_plot(profile)
+        detail["synopsis"] = plot["text"] if plot else None
+    return detail
 
 
 def parse_search(html: str | bytes) -> list[dict]:

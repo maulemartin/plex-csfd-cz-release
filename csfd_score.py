@@ -106,7 +106,7 @@ def match_movie(record, index):
     return MovieMatch(csfd, linked_imdb or imdb or None, linked_tmdb or tmdb or None)
 
 
-def verify_movie(record, credits, index, *, fetch=normal_fetch):
+def verify_movie(record, credits, index, *, fetch=normal_fetch, include_synopsis=False):
     """Verify one film. PermissionError means the caller must stop fetching."""
     try:
         match = match_movie(record, index)
@@ -116,7 +116,7 @@ def verify_movie(record, credits, index, *, fetch=normal_fetch):
     mapped = {**record, "csfd": match.csfd}
     try:
         html, url = fetch(match.csfd)
-        detail = parse_detail(html, match.csfd)
+        detail = parse_detail(html, match.csfd, include_synopsis=include_synopsis)
     except (ValueError, TimeoutExpired) as error:
         return {**mapped, "outcome": SKIPPED, "reason": str(error)}
 
@@ -131,6 +131,7 @@ def verify_movie(record, credits, index, *, fetch=normal_fetch):
     return {
         **mapped, "outcome": VERIFIED, "score": detail["score"], "votes": detail["votes"],
         "url": url, "csfd_title": detail["titles"][0],
+        **({"synopsis": detail["synopsis"]} if include_synopsis else {}),
     }
 
 

@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from csfd_parse import _date_year, _imdb_ids, _json_object
+from csfd_plot_local import profile_plot
 from csfd_tv import CODE, EPISODE_TYPE, canonical_profile, episode_number, plex_ids, profile_path, title_names, visible_aliases
 from review_csfd import normalized
 
@@ -90,7 +91,7 @@ def _episode_identity(profile, recent, local, expected, verified_show):
 
 
 def read_episode_plot(html, local, expected, verified_show):
-    """Return local source material for drafting, without depending on a rating."""
+    """Return the exact Czech episode description, independently of its rating."""
     if (
         local.get("type") != "episode" or verified_show.get("type") != "show"
         or verified_show.get("outcome") != "ověřeno"
@@ -108,20 +109,13 @@ def read_episode_plot(html, local, expected, verified_show):
         raise ValueError("Přímý profil epizody ČSFD nemá čistou kanonickou adresu.")
     title, season, episode = _episode_identity(profile, recent, local, expected, verified_show)
 
-    blocks = [block for area in profile.descendants(css_class="body--plots") for block in area.descendants(css_class="plot-full")]
-    if not blocks:
+    plot = profile_plot(profile)
+    if plot is None:
         return None
-    if len(blocks) != 1:
-        raise ValueError("ČSFD uvádí více hlavních popisů epizody.")
-    block, = blocks
-    lines = [para.text(skip=("span-more-small",)) for para in block.descendants("p")]
-    text = "\n\n".join(line for line in lines if line)
-    if len(text) < 35:
-        return None
-    source = [em.text().strip("() ") for em in block.descendants("em", "span-more-small") if em.text()]
+    text = plot["text"]
     return {
         "public_url": url, "csfd": child_id, "parent_csfd": show_id, "title": title, "season": season,
-        "episode": episode, "source_credit": source, "source_text": text,
+        "episode": episode, "source_credit": plot["credit"], "source_text": text,
         "source_hash": hashlib.sha256(text.encode()).hexdigest(),
     }
 

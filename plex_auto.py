@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 from xml.etree import ElementTree as ET
 
 from csfd_parse import parse_detail
-from csfd_plot_local import primary_plot
+from csfd_plot_local import selected_synopsis, wants_synopsis
 from csfd_score import load_public_index, verify_movie
 import plex_auto_probe as probe
 from plex_auto_notes import notes_for
@@ -33,8 +33,6 @@ SCORE = re.compile(r'^ČSFD: (100|[1-9]?[0-9]) %(?=$| · |\n)')
 STATE = Path(os.environ.get('PLEX_CSFD_STATE', '/var/lib/plex-csfd-cz'))
 HOME = Path(__file__).resolve().parent
 VALID_GUID = re.compile(r'^(?:imdb://tt[0-9]{7,}|tmdb://[1-9][0-9]*)$')
-CZ_CHARS = re.compile(r'[ěščřžýáíéúůťďň]', re.I)
-ENGLISH_WORDS = set('the an and that with after who when during her his they their from upon which finds wants becomes through against while must into have has are then before she him as by along was were how its them out only where for more can about there film young one begins herself himself'.split())
 
 def log(action, **info):
     print(json.dumps({'action':action, **info}, ensure_ascii=False), flush=True)
@@ -164,18 +162,6 @@ def main_stream(video,entry,probe_languages):
     classified=classify_inventory_row(row,result)
     return notes_for(video,classified),False
 
-def clearly_english(text):
-    words=re.findall(r'[^\W\d_]+',text.casefold())
-    markers=[word for word in words if word in ENGLISH_WORDS]
-    return (35 <= len(text) <= 3600 and len(words)>=12 and len(set(markers))>=4
-            and len(markers)/len(words)>=0.18 and len(CZ_CHARS.findall(text)) < 0.035*len(text))
-
-def check_translated(english,czech):
-    if not czech or czech==english or not 0.42*len(english) <= len(czech) <= 1.65*len(english):
-        return False
-    digits=lambda text: sorted(re.sub(r'[^0-9]','',value) for value in re.findall(r'\b\d+(?:[,. ]\d{3})*\b',text))
-    return digits(czech)==digits(english) and bool(re.search(r'[ěščřžýůťďň]',czech,re.I)) and not clearly_english(czech)
-
 def compare_rating(video):
     return (
         {key:value for key,value in video.attrib.items() if 'rating' in key.casefold()},
@@ -208,7 +194,9 @@ def change(plex,video,section,text,score,entry):
     if len(params)==2:
         return False
     actual=plex.movie(key,section)
-    if (actual.get('summary','')!=old_text or compare_rating(actual)!=compare_rating(video)
+    identity=(video.get('guid'),matched_record(video,section))
+    if ((actual.get('guid'),matched_record(actual,section))!=identity
+        or actual.get('summary','')!=old_text or compare_rating(actual)!=compare_rating(video)
         or probe.signature(actual)!=probe.signature(video)
         or {tag.get('tag') for tag in actual.findall('./Label')}!=set(current_labels)):
         raise ValueError('Plex změnil popis, hodnocení, štítky nebo stopy mezi kontrolou a zápisem.')
@@ -220,7 +208,8 @@ def change(plex,video,section,text,score,entry):
                        'summary_locked':current_lock,'labels':current_labels})
     plex.api(f'/library/sections/{section}/all?'+urlencode(params),'PUT')
     updated=plex.movie(key,section)
-    if (updated.get('summary','')!=text or compare_rating(updated)!=compare_rating(video)
+    if ((updated.get('guid'),matched_record(updated,section))!=identity
+        or updated.get('summary','')!=text or compare_rating(updated)!=compare_rating(video)
         or {tag.get('tag') for tag in updated.findall('./Label')}!=set(wanted)
         or text and not any(f.get('name')=='summary' and f.get('locked')=='1' for f in updated.findall('./Field'))):
         raise RuntimeError(f'Plex nepotvrdil přesný výsledek zápisu u filmu {key}.')
@@ -256,42 +245,39 @@ class ScoreLookup:
         self.blocked_until=blocked_until
         self.index=None
         self.last=0.0
-        self.raw=None
 
     def fetch(self,csfd):
         time.sleep(max(0, self.last + 2.0 - time.monotonic()))
         try:
-            self.raw=self.plex.host_call(normal_fetch,csfd)
-            return self.raw
+            return self.plex.host_call(normal_fetch,csfd)
         finally:
             self.last=time.monotonic()
 
-    def rating(self,record,credits,source):
+    def rating(self,record,credits,source,*,include_synopsis=False):
         if not self.enabled:
             return None,None
-        self.raw=None
         try:
             if same_title_match(source,record):
                 csfd=str(source['csfd'])
                 raw,url=self.fetch(csfd)
-                detail=parse_detail(raw,csfd)
+                detail=parse_detail(raw,csfd,include_synopsis=include_synopsis)
                 info={**record,'csfd':csfd}
                 error=identity_rejection(info,detail,credits,known_imdb(info))
                 if error:
                     log('zdroj přeskočen',key=record['key'],reason=error)
                     return None,None
                 verified={**info,'score':detail['score'],'url':url,'outcome':'ověřeno'}
+                if include_synopsis:
+                    verified['synopsis']=detail['synopsis']
             else:
                 if self.index is None:
                     self.index=load_public_index(STATE/'public-wikidata.csv')
-                verified=verify_movie(record,credits,self.index,fetch=self.fetch)
-            if verified.get('outcome')!='ověřeno' or type(verified.get('score')) is not int:
+                verified=verify_movie(record,credits,self.index,fetch=self.fetch,
+                                      include_synopsis=include_synopsis)
+            if verified.get('outcome')!='ověřeno':
                 return None,None
-            try:
-                plot=primary_plot(self.raw[0],verified['csfd']) if self.raw else None
-            except (ValueError,TypeError):
-                plot=None
-            return verified,plot.get('text') if plot else None
+            plot=verified.get('synopsis')
+            return (verified if type(verified.get('score')) is int else None),plot
         except PermissionError:
             self.blocked_until=int(time.time())+DAY
             self.enabled=False
@@ -310,7 +296,9 @@ def check_file_source(state,now):
     path=STATE/'public-wikidata.csv'
     if path.exists() and now-path.stat().st_mtime < 30*DAY:
         return
-    helper=HOME/'refresh-index.py'
+    helper=HOME/'deploy'/'refresh-index.py'
+    if not helper.is_file():
+        helper=HOME/'refresh-index.py'
     if helper.is_file():
         subprocess.run([sys.executable,str(helper)],check=False,timeout=240)
 
@@ -390,30 +378,24 @@ def process(args):
             log('přeskočeno',key=key,reason=str(error))
             entries[key]={**entry,'signal':signal(listing),'retry_at':now+7*DAY,'score_at':now}
             continue
-        verified,public_plot=lookup.rating(record,credits_for(video),source) if attempt_score else (None,None)
+        verified,public_plot=None,None
+        if attempt_score:
+            verified,public_plot=lookup.rating(record,credits_for(video),source,include_synopsis=wants_synopsis(body))
         if state.get('blocked_until') != lookup.blocked_until:
             state['blocked_until']=lookup.blocked_until
             atomic(state_file,state)
         latest=refreshed(verified,source)
         score=latest.get('score')
-        translated=False
-        if clearly_english(body):
-            try:
-                from translator import translate_english
-                czech=translate_english(body)
-                if check_translated(body,czech):
-                    body=czech
-                    translated=True
-            except (ImportError,RuntimeError,ValueError,OSError) as error:
-                log('překlad odložen',key=key,reason=type(error).__name__)
+        new_body=selected_synopsis(body,public_plot)
+        synopsis_changed=new_body!=body
         heading=' · '.join(([f'ČSFD: {score} %'] if score is not None else [])+evidence)
-        text=f'{heading}\n\n{body}' if heading and body else heading or body
+        text=f'{heading}\n\n{new_body}' if heading and new_body else heading or new_body
         next_entry={**entry,'heading':heading,'signal':signal(listing),'source':latest,'notes':evidence,
                     'media_retry_at':0,'media_sig':probe.signature(video) if not waiting_media else entry.get('media_sig'),
                     'scanned_at':now,'score_at':now if verified else entry.get('score_at',0),
                     'retry_score':bool(attempt_score and verified is None),
                     'retry_at':now+DAY if waiting_media or attempt_score and verified is None else now+45*DAY}
-        if heading or translated or (entry.get('heading') and old_text!=text):
+        if heading or synopsis_changed or (entry.get('heading') and old_text!=text):
             entries[key]={**entry,'pending':{'text':text,'entry':next_entry}}
             atomic(state_file,state)
             try:
@@ -430,7 +412,7 @@ def process(args):
         atomic(state_file,state)
         count+=int(changed)
         if changed:
-            log('upraveno',key=key,section=section,csfd=score,translated=translated)
+            log('upraveno',key=key,section=section,csfd=score,synopsis_csfd=synopsis_changed)
     if state.get('pending_collections'):
         fresh={section:plex.movies(section) for section in SECTION_NAMES}
         members=[]

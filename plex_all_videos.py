@@ -10,9 +10,10 @@ import time
 from xml.etree import ElementTree as ET
 
 from collect_csfd_tv import collect
+from csfd_plot_local import selected_synopsis, wants_synopsis
 from csfd_score import load_public_index, verify_movie
-from csfd_tv import PublicFetcher, load_tv_index, parse_episode_index, parse_profile, episode_index_url, verify_episode
-from plex_auto import STATE, DAY, atomic, clearly_english, check_translated, credits_for, log, read_json
+from csfd_tv import PublicFetcher, load_tv_index
+from plex_auto import STATE, DAY, atomic, credits_for, log, read_json
 from plex_csfd_config import load_settings
 import plex_auto_probe as tools
 from plex_poster_jobs import run_posters
@@ -71,14 +72,23 @@ def tv_row(node,section):
 def tv_lookup(plex,items,selection,cache,state,mode,now):
     groups=defaultdict(list)
     movies=[]
+    synopses={}
     for key,_,weekly in selection:
         section,kind,node,roots=items[key]
         if kind not in ('movie','show','episode'): continue
         entry=state['entries'].get(key,{})
-        if entry.get('source') and not weekly and entry.get('identity',{}).get('internal_guid')==node.get('guid'):
-            continue
         real=live_node(plex,items,key,cache)
         row=tv_row(real,section)
+        if entry.get('identity',{}).get('internal_guid')!=row['internal_guid'] or entry.get('identity',{}).get('guid')!=row['guid']:
+            entry={}
+        try:
+            needs_synopsis=wants_synopsis(owned_summary(real.get('summary',''),entry))
+        except ValueError:
+            needs_synopsis=False
+        if entry.get('source') and not weekly and not needs_synopsis:
+            continue
+        if needs_synopsis:
+            synopses[key]=None
         if kind=='show':
             groups.setdefault(key,[])
         elif kind=='episode' and row.get('grandparentRatingKey') in items:
@@ -86,7 +96,7 @@ def tv_lookup(plex,items,selection,cache,state,mode,now):
         elif kind=='movie' and row['guid']:
             movies.append((row,credits_for(real)))
     if not groups and not movies:
-        return {},set()
+        return {},set(),{}
     ids=STATE/'public-tv-wikidata.csv'
     base=STATE/'public-wikidata.csv'
     ratings={}
@@ -94,7 +104,7 @@ def tv_lookup(plex,items,selection,cache,state,mode,now):
     fetch=PublicFetcher(interval=2.1)
     try:
         if groups and ids.exists():
-            index=load_tv_index(ids,base)
+            index=load_tv_index(ids,base if base.is_file() else None)
             chart_path=STATE/'tv-chart-candidates.jsonl'
             charts={}
             if chart_path.is_file():
@@ -111,7 +121,8 @@ def tv_lookup(plex,items,selection,cache,state,mode,now):
                             (parent.get('title') or '').casefold(),(parent.get('originalTitle') or '').casefold()}:
                         episode['originalTitle']=None
             results=collect(parents,groups,index,fetch=lambda url:plex.host_call(fetch,url),
-                            detail_budget=24 if mode=='weekly' else 8,charts=charts)
+                            detail_budget=24 if mode=='weekly' else 8,charts=charts,synopses=synopses,
+                            synopsis_budget={'watch':4,'evening':8,'weekly':12}[mode])
             for row in results:
                 checked.add(row['key'])
                 if row.get('outcome')=='ověřeno' and score_result(row) is not None:
@@ -124,12 +135,16 @@ def tv_lookup(plex,items,selection,cache,state,mode,now):
                 if now_check<fetch.next_request:
                     time.sleep(fetch.next_request-now_check)
                 try:
-                    result=verify_movie(row,credits,index,fetch=lambda csfd:plex.host_call(normal_fetch,csfd))
+                    result=verify_movie(row,credits,index,fetch=lambda csfd:plex.host_call(normal_fetch,csfd),
+                                        include_synopsis=row['key'] in synopses)
                 finally:
                     fetch.next_request=time.monotonic()+2.1
                 checked.add(row['key'])
-                if result.get('outcome')=='ověřeno' and score_result(result) is not None:
-                    ratings[row['key']]=result
+                if result.get('outcome')=='ověřeno':
+                    if plot:=result.pop('synopsis',None):
+                        synopses[row['key']]=plot
+                    if score_result(result) is not None:
+                        ratings[row['key']]=result
     except PermissionError:
         state['blocked_until']=now+DAY
         shared=read_json(SHARED_STATE,{})
@@ -138,7 +153,7 @@ def tv_lookup(plex,items,selection,cache,state,mode,now):
             atomic(SHARED_STATE,shared)
         atomic(STATEFILE,state)
         log('zdroj přihlásil omezení',hours=24)
-    return ratings,checked
+    return ratings,checked,synopses
 
 def classify(plex,node,section,roots,entry):
     if node.get('type') not in ('movie','episode','clip'):
@@ -154,25 +169,12 @@ def classify(plex,node,section,roots,entry):
         notes=list(dict.fromkeys([*entry['notes'],*notes]))
     return notes,signature,result['analysis_complete']
 
-def translate_local(body):
-    if not clearly_english(body):
-        return body,False
-    try:
-        from translator import translate_english
-        translated=translate_english(body)
-        if check_translated(body,translated):
-            return translated,True
-    except (ValueError,TypeError,RuntimeError,ImportError):
-        pass
-    return body,False
-
 def run_extra(plex,items,selection,state,mode,now):
     entries=state['entries']
     cache={}
     shared=read_json(SHARED_STATE,{})
     enabled=max(shared.get('blocked_until',0),state.get('blocked_until',0))<=now
-    ratings,verified_keys=tv_lookup(plex,items,selection,cache,state,mode,now) if enabled else ({},set())
-    translated_total=0
+    ratings,verified_keys,synopses=tv_lookup(plex,items,selection,cache,state,mode,now) if enabled else ({},set(),{})
     for key,_,_ in selection:
         section,kind,quick,roots=items[key]
         node=live_node(plex,items,key,cache)
@@ -189,11 +191,9 @@ def run_extra(plex,items,selection,state,mode,now):
             continue
         next_source=ratings.get(key) or old.get('source')
         next_score=score_result(next_source)
-        translated=False
-        if translated_total<10:
-            body,translated=translate_local(body)
-            translated_total+=int(translated)
-        heading,summary=merged(body,notes,next_score)
+        new_body=selected_synopsis(body,synopses.get(key))
+        synopsis_changed=new_body!=body
+        heading,summary=merged(new_body,notes,next_score)
         next_entry={'identity':identity,'heading':heading,'notes':notes,'media_signature':signature,
                     'signal':movement(quick),'source':next_source,'score_at':now if key in ratings else old.get('score_at',0),
                     'retry_at':now+DAY*(1 if not confidence or not next_source or key in verified_keys and key not in ratings else 30)}
@@ -209,7 +209,7 @@ def run_extra(plex,items,selection,state,mode,now):
                 next_entry['signal']=movement(plex.item(key,section,kind))
                 if next_score is not None:
                     state['collections_pending']=True
-                log('upraveno',key=key,kind=kind,score=next_score,synopsis=translated)
+                log('upraveno',key=key,kind=kind,score=next_score,synopsis_csfd=synopsis_changed)
         entries[key]=next_entry
         atomic(STATEFILE,state)
     if state.get('collections_pending'):

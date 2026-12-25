@@ -16,6 +16,7 @@ from csfd_parse import (
     _CSFD_HOSTS, _Document, _community_rating, _date_year, _imdb_ids,
     _json_object, _person_names, _unique,
 )
+from csfd_plot_local import profile_plot
 from review_csfd import normalized
 
 
@@ -139,7 +140,7 @@ def visible_aliases(header):
             for names in header.descendants(css_class='film-names') for item in names.descendants('li')]
 
 
-def parse_profile(html, show_id, child_id=None):
+def parse_profile(html, show_id, child_id=None, *, include_synopsis=False):
     root, profile, recent, url = canonical_profile(html, show_id, child_id)
     kind = str(recent.get('type_translation', '')).casefold()
     if kind not in (SHOW_TYPES if child_id is None else {EPISODE_TYPE}):
@@ -178,16 +179,20 @@ def parse_profile(html, show_id, child_id=None):
         raise ValueError('Název v nadpisu seriálu se neshoduje s daty.')
     if child_id is not None and not normalized(data_title).endswith(canonical_name):
         raise ValueError('Název v nadpisu dílu se neshoduje s daty.')
-    score, votes = _community_rating(profile, movie)
+    score, votes = _community_rating(profile, movie, allow_unrated=include_synopsis)
     date = str(movie.get('dateCreated') or '')
     premiere_dates = [date] if re.fullmatch(r'\d{4}-\d{2}-\d{2}', date) else []
-    return {'csfd': str(child_id if child_id is not None else show_id), 'parent_csfd': str(show_id),
+    detail = {'csfd': str(child_id if child_id is not None else show_id), 'parent_csfd': str(show_id),
             'type': 'episode' if child_id is not None else 'show', 'year': years.pop(),
             'titles': _unique([title, *visible_aliases(headers[0])]), 'url': url, 'score': score,
             'votes': votes, 'season': season, 'episode': episode, 'premieres': premiere_dates,
             'imdb_ids': _imdb_ids(profile, movie),
             'directors': _person_names(profile, 'Režie:', movie, 'director'),
             'cast': _person_names(profile, 'Hrají:', movie, 'actor')}
+    if include_synopsis:
+        plot = profile_plot(profile)
+        detail['synopsis'] = plot['text'] if plot else None
+    return detail
 
 
 def title_names(row):

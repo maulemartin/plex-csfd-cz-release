@@ -9,23 +9,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 from subprocess import TimeoutExpired
 import sys
 from xml.etree import ElementTree as ET
 
 from collect_csfd_tv import read_inventory, verified_chart_show
 from csfd_episode_plot import read_episode_plot
+from csfd_plot_local import clearly_english
 from csfd_tv import PublicFetcher, episode_index_url, episode_number, parse_episode_index, profile_path
 
-
-_WORD = re.compile(r"[^\W\d_]+")
-_CZ_CHARS = re.compile(r"[ěščřžýáíéúůťďň]", re.I)
-_ENGLISH = set(
-    "the an and that with after who when during her his they their from upon which finds wants becomes through "
-    "against while must into have has are then before she him as by along was were how its them out only where "
-    "for more can about there film young one begins herself himself".split()
-)
 
 
 @dataclass
@@ -44,15 +36,6 @@ def _jsonl(path):
                 break
             if line.strip():
                 yield json.loads(line)
-
-
-def _english(summary):
-    words = _WORD.findall(summary.casefold())
-    matches = [word for word in words if word in _ENGLISH]
-    return (
-        35 <= len(summary) <= 3600 and len(words) >= 12 and len(set(matches)) >= 4
-        and len(matches) / len(words) >= 0.18 and len(_CZ_CHARS.findall(summary)) < 0.035 * len(summary)
-    )
 
 
 def _same_inventory_item(saved, item):
@@ -99,7 +82,7 @@ def load_work(inventory, score_paths, chart_paths=(), language_path=None):
         summary = ET.fromstring(saved["xml"]).get("summary", "")
         if not summary.strip():
             mode = "missing"
-        elif languages.get(key, _english(summary)):
+        elif languages.get(key, clearly_english(summary)):
             mode = "english"
         else:
             continue

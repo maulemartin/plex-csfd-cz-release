@@ -9,10 +9,9 @@ Type=oneshot
 WorkingDirectory=/usr/local/lib/plex-csfd-cz
 StateDirectory=plex-csfd-cz
 StateDirectoryMode=0700
-Environment=PLEX_CSFD_HOME=/usr/local/lib/plex-csfd-cz
 Environment=PLEX_CSFD_STATE=/var/lib/plex-csfd-cz
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/local/lib/plex-csfd-cz/run-automation %i --apply
+ExecStart=/bin/sh /usr/local/lib/plex-csfd-cz/run-automation %i --apply
 TimeoutStartSec=70min
 UMask=0077
 Nice=12
