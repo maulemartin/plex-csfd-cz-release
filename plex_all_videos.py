@@ -162,12 +162,12 @@ def classify(plex,node,section,roots,entry):
     if signature==entry.get('media_signature'):
         return entry.get('notes',[]),signature,True
     row=media_row(node,section,roots)
-    evidence=collect_video_evidence(row,tools.mounts,tools=tools)
+    evidence=collect_video_evidence(row,tools.mounts,tools=tools,media_roots=roots)
     result=classify_video_row(row,evidence)
     notes=result['notes']
     if not result['analysis_complete'] and entry.get('notes'):
         notes=list(dict.fromkeys([*entry['notes'],*notes]))
-    return notes,signature,result['analysis_complete']
+    return notes,signature if result['analysis_complete'] else None,result['analysis_complete']
 
 def run_extra(plex,items,selection,state,mode,now):
     entries=state['entries']

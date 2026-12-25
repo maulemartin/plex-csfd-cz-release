@@ -3,18 +3,23 @@
 from collections import defaultdict
 from html import escape
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import Element, SubElement
 
 from collect_csfd_tv import collect
 from csfd_plot_local import primary_plot, selected_synopsis
 from csfd_score import PublicIndex, verify_movie
 from csfd_tv import TvIndex
 import plex_all_videos
+import plex_auto
 from plex_auto import ScoreLookup
 
 
@@ -127,6 +132,81 @@ class SynopsisTests(unittest.TestCase):
                     apply.assert_not_called()
                 else:
                     self.assertEqual(apply.call_args.args[3], CZECH)
+
+    def test_watch_processes_a_new_mkv_in_the_configured_library(self):
+        film = Element('Video', type='movie', ratingKey='9', title='Zkouška',
+                       year='2026', summary=ENGLISH, guid='plex://movie/test')
+        media = SubElement(film, 'Media', id='1')
+        SubElement(media, 'Part', id='2', file='/filmy/sample.mkv')
+        plex = Mock()
+        plex.movies.return_value = [film]
+        plex.movie.return_value = film
+        args = SimpleNamespace(mode='watch', apply=True, key=None, seed=False)
+        verified = {**plex_auto.matched_record(film, '3'), 'csfd': '123',
+                    'score': 87, 'url': f'{BASE}123/prehled/'}
+
+        def persist_summary(plex, video, section, summary, score, entry):
+            video.set('summary', summary)
+            return True
+
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            source = state / 'sample.mkv'
+            source.touch()
+            old_timestamp = time.time() - 300
+            os.utime(source, (old_timestamp, old_timestamp))
+            mounts = {'/filmy': {'Type': 'bind', 'Source': directory}}
+            with (patch.object(plex_auto, 'Plex', return_value=plex),
+                  patch.object(plex_auto, 'STATE', state),
+                  patch.object(plex_auto, 'SECTION_NAMES', {'3': 'Filmy'}),
+                  patch.object(plex_auto.probe, 'mounts', mounts, create=True),
+                  patch.object(plex_auto.probe, 'media_roots', {'3': ('/filmy',)}),
+                  patch.object(ScoreLookup, 'rating', return_value=(verified, CZECH)),
+                  patch.object(plex_auto, 'change', side_effect=persist_summary) as change,
+                  patch.object(plex_auto, 'sync_collections') as sync_collections,
+                  patch.object(plex_auto, 'log') as log):
+                plex_auto.process(args)
+            self.assertEqual(change.call_args.args[2:5], ('3', f'ČSFD: 87 %\n\n{CZECH}', 87))
+            log.assert_any_call('upraveno', key='9', section='3', csfd=87, synopsis_csfd=True)
+            sync_collections.assert_called_once()
+            self.assertEqual(sync_collections.call_args.args[1],
+                             [{'key': '9', 'section': '3', 'title': 'Zkouška', 'score': 87}])
+
+    def test_episode_checks_czech_audio_in_its_own_library_location(self):
+        episode = Element('Video', type='episode', ratingKey='21', librarySectionID='3')
+        media = SubElement(episode, 'Media', id='1')
+        part = SubElement(media, 'Part', id='2', file='/serialy/sample.mkv')
+        SubElement(part, 'Stream', id='3', index='1', streamType='2', languageTag='cs')
+        SubElement(part, 'Stream', id='4', index='2', streamType='3', languageTag='cs')
+        tracks = [{'id': 1, 'type': 'audio', 'properties': {'language': 'cze'}},
+                  {'id': 2, 'type': 'subtitles',
+                   'properties': {'language': 'cze', 'tag_number_of_frames': '50'}}]
+        mkv_data = subprocess.CompletedProcess([], 0, stdout=json.dumps({
+            'tracks': tracks, 'container': {'properties': {'duration': 600_000_000_000}},
+        }))
+        cues = {2: {'count': 50, 'duration_sec': 600, 'span_sec': 580, 'segments': 5}}
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'sample.mkv'
+            source.touch()
+            old_timestamp = time.time() - 300
+            os.utime(source, (old_timestamp, old_timestamp))
+            mounts = {'/serialy': {'Type': 'bind', 'Source': directory}}
+            tools = plex_all_videos.tools
+            with (patch.object(tools, 'mounts', mounts, create=True),
+                  patch.object(tools, 'mkvmerge', 'mkvmerge'),
+                  patch.object(tools, 'collect_cues', return_value=cues),
+                  patch('plex_video_languages.subprocess.run', return_value=mkv_data)):
+                notes, signature, complete = plex_all_videos.classify(None, episode, '3', ('/serialy',), {})
+                self.assertEqual(notes, ['Český zvuk', 'Úplné české titulky'])
+                self.assertIsNotNone(signature)
+                self.assertTrue(complete)
+
+                part.set('file', '/serialy/not-yet-available.mkv')
+                notes, signature, complete = plex_all_videos.classify(None, episode, '3', ('/serialy',), {})
+                self.assertEqual(notes, [])
+                self.assertIsNone(signature)
+                self.assertFalse(complete)
 
     def test_legacy_translation_command_exits_before_reading_plan(self):
         tool = Path(__file__).resolve().parents[1] / 'plex_translate_existing.py'

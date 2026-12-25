@@ -150,7 +150,7 @@ def main_stream(video,entry,probe_languages):
         if Path(name).suffix.lower()!='.mkv':
             return entry.get('notes',[]),False
         try:
-            source=probe.file_path(part)
+            source=probe.file_path(part,entry['section'])
             if time.time()-source.stat().st_mtime < 180:
                 return entry.get('notes',[]),True
         except (OSError,ValueError):
